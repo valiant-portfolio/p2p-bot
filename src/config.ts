@@ -35,5 +35,10 @@ export const config = {
     uri: opt("MONGODB_URI", "mongodb://127.0.0.1:27017/p2p"),
     db: opt("MONGODB_DB", "p2p"),
   },
+  dashboard: {
+    port: Number(opt("DASHBOARD_PORT", "8080")),
+    user: opt("DASHBOARD_USER", "admin"),
+    pass: opt("DASHBOARD_PASS", ""), // empty = dashboard disabled (never run open)
+  },
   pollIntervalSeconds: Number(opt("POLL_INTERVAL_SECONDS", "60")),
 } as const;

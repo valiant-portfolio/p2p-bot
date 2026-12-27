@@ -24,6 +24,7 @@ import {
 } from "./bybit.js";
 import { AlatClient, isSettled, payerName, type AlatTransaction } from "./alat.js";
 import { findMatch } from "./match.js";
+import { startDashboard } from "./dashboard.js";
 
 const bybit = new BybitP2PClient();
 const alat = new AlatClient();
@@ -195,6 +196,9 @@ async function main(): Promise<void> {
   const once = process.argv.includes("--once");
   const c = await connect();
   console.log(`[engine] connected. bybit=${bybit.base} once=${once} interval=${config.pollIntervalSeconds}s`);
+
+  // The dashboard runs in loop mode only (not for a single --once tick).
+  if (!once) startDashboard(c);
 
   const runSafely = async () => {
     try {

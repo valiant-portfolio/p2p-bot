@@ -1,0 +1,23 @@
+{
+  "name": "p2p-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Highscore Tech P2P desk — Bybit P2P × ALAT settlement engine. Runs on the VPS.",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "check": "tsc --noEmit",
+    "once": "tsx src/index.ts --once"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "mongodb": "^6.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

@@ -64,15 +64,21 @@ function parseTxn(d: Record<string, unknown>): AlatTransaction {
   };
 }
 
-// Pull the sender's name out of a static-wallet narration like
-//   "NIP:HIGHSCORE TECH-Transfer from JOHN DOE"
-// Falls back to the raw narration, then the customer name.
+// Pull the sender's name out of a static-wallet narration. ALAT NIP credits
+// look like "NIP:<SENDER NAME>-<description>", e.g.
+//   "NIP:VICTOR JOSEPH OTUNG-MOBILE TRF TO WBP HIGHSCORE TECH - 001"
+//   "NIP:HIGHSCORE TECH-Transfer from HIGHSCORE TECH"
+// so the sender is the text between "NIP:" and the first "-". Falls back to a
+// "Transfer from X" phrasing, then the customer object, then the raw narration.
 export function senderName(t: AlatTransaction): string {
-  const m = t.narration.match(/transfer\s+from\s+(.+)$/i);
-  if (m && m[1]) return m[1].trim();
+  const n = t.narration.trim();
+  const nip = n.match(/^NIP:\s*([^-]+?)\s*-/i);
+  if (nip && nip[1]) return nip[1].trim();
+  const tf = n.match(/transfer\s+from\s+(.+)$/i);
+  if (tf && tf[1]) return tf[1].trim();
   const cust = `${t.customer.firstName} ${t.customer.lastName}`.trim();
   if (cust) return cust;
-  return t.narration.trim();
+  return n;
 }
 
 export function isSettled(t: AlatTransaction): boolean {

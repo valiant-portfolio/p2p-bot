@@ -89,6 +89,15 @@ export interface ConfigDoc {
   updatedAt: Date;
 }
 
+// Every ALAT transaction the watcher has already seen (so a restart does not
+// re-notify old credits). _id is the ALAT transaction id.
+export interface AlatSeenDoc {
+  _id: string; // ALAT transaction id
+  amount: number;
+  status: string;
+  firstSeenAt: Date;
+}
+
 let client: MongoClient | null = null;
 let db: Db | null = null;
 
@@ -98,6 +107,7 @@ export interface Collections {
   releases: Collection<ReleaseDoc>;
   events: Collection<EventDoc>;
   config: Collection<ConfigDoc>;
+  alatSeen: Collection<AlatSeenDoc>;
 }
 
 export async function connect(): Promise<Collections> {
@@ -124,6 +134,7 @@ function cols(d: Db): Collections {
     releases: d.collection<ReleaseDoc>("releases"),
     events: d.collection<EventDoc>("events"),
     config: d.collection<ConfigDoc>("config"),
+    alatSeen: d.collection<AlatSeenDoc>("alat_seen"),
   };
 }
 

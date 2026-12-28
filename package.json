@@ -10,7 +10,8 @@
     "dev": "tsx watch src/index.ts",
     "check": "tsc --noEmit",
     "once": "tsx src/index.ts --once",
-    "alat": "tsx src/show-alat.ts"
+    "alat": "tsx src/show-alat.ts",
+    "watch:alat": "tsx src/watch-alat.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

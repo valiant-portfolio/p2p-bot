@@ -40,5 +40,9 @@ export const config = {
     user: opt("DASHBOARD_USER", "admin"),
     pass: opt("DASHBOARD_PASS", ""), // empty = dashboard disabled (never run open)
   },
+  telegram: {
+    botToken: opt("TELEGRAM_BOT_TOKEN"), // reuse the forex bot's token
+    chatId: opt("TELEGRAM_CHAT_ID"),
+  },
   pollIntervalSeconds: Number(opt("POLL_INTERVAL_SECONDS", "60")),
 } as const;

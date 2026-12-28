@@ -25,6 +25,7 @@ import {
 import { AlatClient, isSettled, payerName, type AlatTransaction } from "./alat.js";
 import { findMatch } from "./match.js";
 import { startDashboard } from "./dashboard.js";
+import { notify } from "./telegram.js";
 
 const bybit = new BybitP2PClient();
 const alat = new AlatClient();
@@ -80,6 +81,13 @@ async function upsertOrders(c: Collections): Promise<void> {
     if (!prev) {
       await logEvent(c, { orderId: o.orderId, kind: "order_seen", detail: describeStatus(o.status) });
       console.log(`[order] NEW ${o.orderId} ${describeStatus(o.status)} ${o.amount} ${o.currencyId} vs ${o.counterpartyName}`);
+      // Only ping for a NEW live order that needs action — not historical ones.
+      if (state === "awaiting_payment") {
+        const verb = o.side === Side.SELL ? "SELL" : "BUY";
+        void notify(`🟡 New ${verb} order\n₦${o.amount} ${o.currencyId} · ${o.quantity} ${o.tokenId}\nwith ${o.counterpartyName} — awaiting payment`);
+      }
+    } else if (prev.state !== "needs_human" && state === "needs_human") {
+      void notify(`🚨 Order needs attention\n${o.orderId} — ${describeStatus(o.status)}\n₦${o.amount} with ${o.counterpartyName}`);
     }
   }
 }
@@ -130,6 +138,9 @@ async function matchPayments(c: Collections): Promise<void> {
       detail: `₦${Math.round(match.txn.amount)} from ${payerName(match.txn)} (name ${match.nameMatched ? "OK" : "UNMATCHED"})`,
     });
     console.log(`[pay] CONFIRMED ${order.bybitOrderId} ₦${Math.round(match.txn.amount)} from ${payerName(match.txn)} name=${match.nameMatched ? "OK" : "NO"}`);
+    void notify(
+      `✅ Payment confirmed\n₦${Math.round(match.txn.amount)} from ${payerName(match.txn)} (name ${match.nameMatched ? "OK ✓" : "UNMATCHED ✗"})\nfor ${order.quantity} ${order.tokenId} — order ${order.bybitOrderId}`,
+    );
   }
 }
 
@@ -178,10 +189,12 @@ async function settleReleases(c: Collections): Promise<void> {
       await c.orders.updateOne({ bybitOrderId: order.bybitOrderId }, { $set: { state: "released", updatedAt: new Date() } });
       await logEvent(c, { orderId: order.bybitOrderId, kind: "released", detail: `Released ${order.quantity} ${order.tokenId}` });
       console.log(`[release] DONE ${order.bybitOrderId} released ${order.quantity} ${order.tokenId}`);
+      void notify(`🚀 Released ${order.quantity} ${order.tokenId}\nto ${order.counterpartyName} — order ${order.bybitOrderId}`);
     } catch (err) {
       await c.releases.updateOne({ orderId: order.bybitOrderId }, { $set: { succeeded: false, bybitResponse: String(err) } });
       await logEvent(c, { orderId: order.bybitOrderId, kind: "error", detail: `release failed: ${err instanceof Error ? err.message : String(err)}` });
       console.error(`[release] FAILED ${order.bybitOrderId}: ${err}`);
+      void notify(`⚠️ Release FAILED — order ${order.bybitOrderId}\n${err instanceof Error ? err.message : String(err)}\nHandle it manually on Bybit.`);
     }
   }
 }
@@ -198,7 +211,10 @@ async function main(): Promise<void> {
   console.log(`[engine] connected. bybit=${bybit.base} once=${once} interval=${config.pollIntervalSeconds}s`);
 
   // The dashboard runs in loop mode only (not for a single --once tick).
-  if (!once) startDashboard(c);
+  if (!once) {
+    startDashboard(c);
+    void notify(`engine online — watching P2P orders (${config.bybit.testnet ? "testnet" : "mainnet"})`);
+  }
 
   const runSafely = async () => {
     try {

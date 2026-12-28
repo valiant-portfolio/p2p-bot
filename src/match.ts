@@ -1,13 +1,24 @@
 // Payment-to-order matching. Kept separate so the rules are easy to read and
 // test. Conservative by design: when unsure, DON'T match — a human decides.
+//
+// Primary key is the AMOUNT (exact to the naira). Name is a secondary check:
+// for a static-wallet credit the sender name is the paying bank account's
+// holder, which often differs from the Bybit username, so we never REQUIRE a
+// name match to match a payment — we only record whether it corroborated, and
+// use it to break ties when two credits share an amount.
 
-import type { AlatTransaction } from "./alat.js";
-import { payerName } from "./alat.js";
 import type { OrderDoc } from "./db.js";
 
+// The minimal shape the matcher needs from an ALAT credit.
+export interface MatchableCredit {
+  id: string;
+  amount: number;
+  senderName: string;
+}
+
 // Naira amounts: order is integer, ALAT is decimal. Match within 1 naira.
-export function amountMatches(order: OrderDoc, txn: AlatTransaction): boolean {
-  return Math.abs(Math.round(txn.amount) - order.fiatAmount) <= 1;
+export function amountMatches(order: OrderDoc, credit: MatchableCredit): boolean {
+  return Math.abs(Math.round(credit.amount) - order.fiatAmount) <= 1;
 }
 
 function tokens(name: string): string[] {
@@ -20,10 +31,10 @@ function tokens(name: string): string[] {
 
 // Nigerian names arrive in varied order and spelling. Consider it a match when
 // at least two name tokens are shared, OR every token of the shorter name
-// appears in the longer. Empty payer name => no match (can't corroborate).
-export function nameMatches(order: OrderDoc, txn: AlatTransaction): boolean {
+// appears in the longer. Empty name => no match (can't corroborate).
+export function nameMatches(order: OrderDoc, credit: MatchableCredit): boolean {
   const a = tokens(order.buyerRealName);
-  const b = tokens(payerName(txn));
+  const b = tokens(credit.senderName);
   if (a.length === 0 || b.length === 0) return false;
   const setB = new Set(b);
   const shared = a.filter((t) => setB.has(t));
@@ -34,27 +45,28 @@ export function nameMatches(order: OrderDoc, txn: AlatTransaction): boolean {
 }
 
 export interface MatchResult {
-  txn: AlatTransaction;
+  credit: MatchableCredit;
   nameMatched: boolean;
 }
 
-// Find the single unmatched, settled ALAT credit for this order. Returns null
-// if none — or if MORE THAN ONE amount-matches (ambiguous => human decides).
+// Find the single unmatched credit for this order. Returns null if none — or if
+// MORE THAN ONE amount-matches and the name can't single one out (ambiguous =>
+// human decides).
 export function findMatch(
   order: OrderDoc,
-  settledTxns: AlatTransaction[],
-  usedTxnIds: Set<string>,
+  credits: MatchableCredit[],
+  usedIds: Set<string>,
 ): MatchResult | null {
-  const candidates = settledTxns.filter(
-    (t) => !usedTxnIds.has(t.id) && amountMatches(order, t),
+  const candidates = credits.filter(
+    (c) => !usedIds.has(c.id) && amountMatches(order, c),
   );
   if (candidates.length === 0) return null;
   if (candidates.length > 1) {
     // Amount alone is ambiguous; only accept if exactly one also name-matches.
-    const named = candidates.filter((t) => nameMatches(order, t));
+    const named = candidates.filter((c) => nameMatches(order, c));
     if (named.length !== 1) return null;
-    return { txn: named[0], nameMatched: true };
+    return { credit: named[0], nameMatched: true };
   }
-  const txn = candidates[0];
-  return { txn, nameMatched: nameMatches(order, txn) };
+  const credit = candidates[0];
+  return { credit, nameMatched: nameMatches(order, credit) };
 }

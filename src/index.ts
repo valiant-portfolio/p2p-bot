@@ -22,13 +22,11 @@ import {
   HUMAN_REVIEW_STATUSES,
   type P2POrder,
 } from "./bybit.js";
-import { AlatClient, isSettled, payerName, type AlatTransaction } from "./alat.js";
-import { findMatch } from "./match.js";
+import { findMatch, type MatchableCredit } from "./match.js";
 import { startDashboard } from "./dashboard.js";
 import { notify } from "./telegram.js";
 
 const bybit = new BybitP2PClient();
-const alat = new AlatClient();
 
 function fiatToInt(s: string): number {
   return Math.round(Number(s || "0"));
@@ -92,41 +90,49 @@ async function upsertOrders(c: Collections): Promise<void> {
   }
 }
 
-async function recentSettledCredits(): Promise<AlatTransaction[]> {
-  // Last ~3h of completed transactions. (ALAT filter semantics vary; we also
-  // filter client-side by isSettled to be safe.)
-  const txns = await alat.listTransactions({ page: 1, limit: 100, status: "completed" });
-  return txns.filter(isSettled);
-}
-
 async function matchPayments(c: Collections): Promise<void> {
   const openOrders = await c.orders
     .find({ side: Side.SELL, state: "awaiting_payment" })
     .toArray();
   if (openOrders.length === 0) return;
 
-  const settled = await recentSettledCredits();
-  const used = new Set((await c.payments.find({}).project({ alatTransactionId: 1 }).toArray())
-    .map((p) => (p as { alatTransactionId?: string }).alatTransactionId)
-    .filter((x): x is string => Boolean(x)));
+  // Unmatched, completed credits the watcher has recorded.
+  const creditDocs = await c.credits.find({ matched: false, status: "completed" }).toArray();
+  if (creditDocs.length === 0) return;
+  const credits: MatchableCredit[] = creditDocs.map((d) => ({
+    id: d._id,
+    amount: d.amount,
+    senderName: d.senderName,
+  }));
 
+  const used = new Set<string>();
   for (const order of openOrders) {
-    const match = findMatch(order, settled, used);
+    const match = findMatch(order, credits, used);
     if (!match) continue;
-    used.add(match.txn.id);
+    used.add(match.credit.id);
+    const amt = Math.round(match.credit.amount);
+    const name = match.credit.senderName || "(no name)";
     const now = new Date();
+
+    // Claim the credit so it can't match another order. If it's already been
+    // claimed (another tick/process), skip.
+    const claim = await c.credits.updateOne(
+      { _id: match.credit.id, matched: false },
+      { $set: { matched: true, matchedOrderId: order.bybitOrderId } },
+    );
+    if (claim.modifiedCount !== 1) continue;
+
     await c.payments.insertOne({
       orderId: order.bybitOrderId,
-      alatTransactionId: match.txn.id,
+      alatTransactionId: match.credit.id,
       expectedAmount: order.fiatAmount,
-      confirmedAmount: Math.round(match.txn.amount),
-      senderName: payerName(match.txn),
+      confirmedAmount: amt,
+      senderName: name,
       nameMatched: match.nameMatched,
       state: "confirmed",
       confirmedAt: now,
       createdAt: now,
       updatedAt: now,
-      raw: match.txn.raw,
     });
     await c.orders.updateOne(
       { bybitOrderId: order.bybitOrderId },
@@ -135,11 +141,11 @@ async function matchPayments(c: Collections): Promise<void> {
     await logEvent(c, {
       orderId: order.bybitOrderId,
       kind: "pay_confirmed",
-      detail: `₦${Math.round(match.txn.amount)} from ${payerName(match.txn)} (name ${match.nameMatched ? "OK" : "UNMATCHED"})`,
+      detail: `₦${amt} from ${name} (name ${match.nameMatched ? "OK" : "UNMATCHED"})`,
     });
-    console.log(`[pay] CONFIRMED ${order.bybitOrderId} ₦${Math.round(match.txn.amount)} from ${payerName(match.txn)} name=${match.nameMatched ? "OK" : "NO"}`);
+    console.log(`[pay] CONFIRMED ${order.bybitOrderId} ₦${amt} from ${name} name=${match.nameMatched ? "OK" : "NO"}`);
     void notify(
-      `✅ Payment confirmed\n₦${Math.round(match.txn.amount)} from ${payerName(match.txn)} (name ${match.nameMatched ? "OK ✓" : "UNMATCHED ✗"})\nfor ${order.quantity} ${order.tokenId} — order ${order.bybitOrderId}`,
+      `✅ Payment matched to order\n₦${amt} from ${name} (name ${match.nameMatched ? "OK ✓" : "UNMATCHED ✗"})\nfor ${order.quantity} ${order.tokenId} — order ${order.bybitOrderId}`,
     );
   }
 }

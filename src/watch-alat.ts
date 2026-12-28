@@ -75,6 +75,26 @@ async function processReference(c: Collections, reference: string, baseline: boo
   console.log(JSON.stringify(t.raw, null, 2));
   console.log("=".repeat(64));
 
+  // Record it as an unmatched credit for the engine's matching layer.
+  await c.credits.updateOne(
+    { _id: t.id },
+    {
+      $setOnInsert: {
+        amount: t.amount,
+        senderName: senderName(t),
+        status: t.status,
+        channel: t.channel,
+        narration: t.narration,
+        alatCreatedAt: t.createdAt,
+        matched: false,
+        matchedOrderId: null,
+        firstSeenAt: new Date(),
+        raw: t.raw,
+      },
+    },
+    { upsert: true },
+  );
+
   await notify(creditMessage(t));
   await logEvent(c, { kind: "alat_credit", detail: `${t.amount} ${t.currency} ${t.status}`, data: t.raw });
 }

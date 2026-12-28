@@ -98,6 +98,22 @@ export interface AlatSeenDoc {
   firstSeenAt: Date;
 }
 
+// A verified ALAT credit, written by the watcher, matched by the engine.
+// _id is the ALAT transaction reference.
+export interface CreditDoc {
+  _id: string; // ALAT transaction reference
+  amount: number;
+  senderName: string; // from narration ("Transfer from X")
+  status: string; // "completed"
+  channel: string; // "Static Wallet"
+  narration: string;
+  alatCreatedAt: string;
+  matched: boolean;
+  matchedOrderId: string | null;
+  firstSeenAt: Date;
+  raw?: unknown;
+}
+
 let client: MongoClient | null = null;
 let db: Db | null = null;
 
@@ -108,6 +124,7 @@ export interface Collections {
   events: Collection<EventDoc>;
   config: Collection<ConfigDoc>;
   alatSeen: Collection<AlatSeenDoc>;
+  credits: Collection<CreditDoc>;
 }
 
 export async function connect(): Promise<Collections> {
@@ -135,6 +152,7 @@ function cols(d: Db): Collections {
     events: d.collection<EventDoc>("events"),
     config: d.collection<ConfigDoc>("config"),
     alatSeen: d.collection<AlatSeenDoc>("alat_seen"),
+    credits: d.collection<CreditDoc>("credits"),
   };
 }
 
@@ -145,6 +163,7 @@ async function ensureIndexes(d: Db): Promise<void> {
   await d.collection("payments").createIndex({ alatTransactionId: 1 }, { unique: true, sparse: true });
   await d.collection("releases").createIndex({ orderId: 1 }, { unique: true });
   await d.collection("events").createIndex({ orderId: 1, createdAt: -1 });
+  await d.collection("credits").createIndex({ matched: 1, status: 1 });
 }
 
 // Create the single config doc, disarmed, if it doesn't exist yet.

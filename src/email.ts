@@ -7,6 +7,7 @@
 // rest of the inbox is untouched and the scan stays cheap.
 
 import { ImapFlow } from "imapflow";
+import { simpleParser } from "mailparser";
 import { config } from "./config.js";
 
 const GUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -63,7 +64,10 @@ export async function fetchAlatReferences(): Promise<AlatEmail[]> {
         { uid: true },
       )) {
         const subject = msg.envelope?.subject ?? "";
-        const body = msg.source ? flatten(msg.source.toString("utf8")) : "";
+        if (!msg.source) continue;
+        // Decode the MIME (handles quoted-printable/base64) to real text.
+        const parsed = await simpleParser(msg.source);
+        const body = flatten(`${parsed.text ?? ""} ${parsed.html || ""}`);
         // Must look like an ALAT payment notification.
         if (!/received a payment|payment notification|transaction reference/i.test(body)) continue;
         const refMatch = body.match(GUID);

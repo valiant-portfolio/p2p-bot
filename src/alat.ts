@@ -68,7 +68,10 @@ export function payerName(t: AlatTransaction): string {
 
 export class AlatClient {
   private base = config.alat.base;
-  private key = config.alat.apiKey;
+  // The Transaction Monitoring API authenticates with the SECRET key as the
+  // Ocp-Apim-Subscription-Key (the public API key returns 401 here). Fall back
+  // to the API key only if no secret is configured.
+  private key = config.alat.secretKey || config.alat.apiKey;
   private businessId = config.alat.businessId;
   private timeoutMs = 15000;
 

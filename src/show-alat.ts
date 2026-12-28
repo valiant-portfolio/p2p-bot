@@ -1,46 +1,43 @@
-// One-off: dump the FULL raw JSON ALAT returns for recent transactions.
+// One-off: dump the FULL raw JSON ALAT returns for a transaction.
 //
-//   npm run alat            -> last 10 transactions, newest first, full detail
-//   npm run alat -- 25      -> last 25
+//   npm run alat -- <transaction-reference>   -> verify one payment by its ref
+//   npm run alat                              -> try the list endpoint (note:
+//                                                static-wallet credits do NOT
+//                                                appear in the list; use a ref)
 //
-// Use this to see exactly how a credit into the collection wallet is detailed:
-// amount, sender/customer name, status, orderId, virtual account, timestamps.
+// The Transaction Reference is the GUID in the ALAT "Payment Notification"
+// email. This prints amount, sender (from narration), status and the raw JSON.
 
-import { AlatClient, payerName } from "./alat.js";
+import { AlatClient, senderName } from "./alat.js";
 
 async function main() {
-  const limit = Number(process.argv[2] ?? 10) || 10;
+  const arg = process.argv[2];
   const alat = new AlatClient();
 
-  console.log(`\nFetching last ${limit} ALAT transactions...\n`);
-  const txns = await alat.listTransactions({ page: 1, limit });
-
-  if (txns.length === 0) {
-    console.log("No transactions found yet. Send the money, wait ~30s, run again.\n");
+  if (arg && /[0-9a-f-]{20,}/i.test(arg)) {
+    console.log(`\nVerifying transaction ${arg} ...\n`);
+    const t = await alat.getTransaction(arg);
+    console.log(`Amount : ${t.amount.toLocaleString()} ${t.currency || "NGN"}`);
+    console.log(`Status : ${t.status}`);
+    console.log(`Sender : ${senderName(t) || "(none)"}`);
+    console.log(`Channel: ${t.channel}  staticWallet=${t.isStaticWallet}  a/c=${t.staticAccountNumber}`);
+    console.log(`Created: ${t.createdAt}`);
+    console.log(`--- FULL RAW JSON ---`);
+    console.log(JSON.stringify(t.raw, null, 2));
     return;
   }
 
-  // Newest first
-  txns.sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
-
+  console.log(`\nFetching transaction list (note: static-wallet credits won't show here)...\n`);
+  const txns = await alat.listTransactions({ page: 1, limit: Number(arg) || 10 });
+  if (txns.length === 0) {
+    console.log(`No rows from the list endpoint. To inspect a specific payment:\n  npm run alat -- <transaction-reference-from-email>\n`);
+    return;
+  }
   txns.forEach((t, i) => {
     console.log("=".repeat(64));
-    console.log(`#${i + 1}  ${t.amount.toLocaleString()} ${t.currency || "NGN"}  [${t.status || "?"}]`);
-    console.log(`  payer name : ${payerName(t) || "(empty)"}`);
-    console.log(`  email      : ${t.customer.email || "(empty)"}`);
-    console.log(`  phone      : ${t.customer.phone || "(empty)"}`);
-    console.log(`  orderId    : ${t.orderId || "(empty)"}`);
-    console.log(`  virtual a/c: ${t.virtualAccount || "(empty)"}`);
-    console.log(`  created    : ${t.createdAt}`);
-    console.log(`  settled    : ${t.settledAt ?? "(not settled)"}`);
-    console.log(`  txn id     : ${t.id}`);
-    console.log(`  --- FULL RAW JSON ---`);
+    console.log(`#${i + 1}  ${t.amount.toLocaleString()} ${t.currency}  [${t.status}]  from ${senderName(t) || "(none)"}`);
     console.log(JSON.stringify(t.raw, null, 2));
-    console.log("");
   });
-
-  console.log("=".repeat(64));
-  console.log(`${txns.length} transaction(s). Done.\n`);
 }
 
 main().catch((err) => {

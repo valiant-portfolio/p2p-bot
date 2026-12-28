@@ -1,20 +1,24 @@
 // ALAT credit watcher — a standalone long-running process.
 //
-// What it does, every POLL_INTERVAL_SECONDS:
-//   1. pulls recent transactions from ALAT
-//   2. for any it has NOT seen before -> logs the full raw JSON to the console
-//      (pm2 captures it) AND sends a Telegram "funds received" notification
-//   3. records the id in Mongo (alat_seen) so a restart never re-notifies
+// Flow (every POLL_INTERVAL_SECONDS):
+//   1. read recent ALAT "Payment Notification" emails over IMAP -> get the
+//      Transaction Reference (GUID) from each
+//   2. for any reference not seen before, VERIFY it via ALAT's API
+//      (GET /transactions/{reference}) — the email is only a trigger, the API
+//      is the source of truth
+//   3. if it's a real completed credit: log the full raw JSON (pm2 captures it)
+//      and send a Telegram "funds received" notification with amount + sender
+//   4. record the reference in Mongo (alat_seen) so a restart never re-notifies
 //
-// On the FIRST run it baselines every current transaction as "seen" WITHOUT
-// notifying, so it does not spam the backlog of old credits. From then on,
-// only genuinely new credits ping Telegram.
+// On the FIRST run it baselines the references it can already see WITHOUT
+// notifying, so it does not spam the backlog of old credits.
 //
 // Run:   pm2 start dist/watch-alat.js --name p2p-alat   (after npm run build)
 // Dev:   npm run watch:alat
 
 import { connect, close, logEvent, type Collections } from "./db.js";
-import { AlatClient, payerName, type AlatTransaction } from "./alat.js";
+import { AlatClient, senderName, type AlatTransaction } from "./alat.js";
+import { fetchAlatReferences, emailConfigured } from "./email.js";
 import { notify } from "./telegram.js";
 import { config } from "./config.js";
 
@@ -25,74 +29,89 @@ function fmtNgn(n: number): string {
   return `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-// Build the Telegram message for a received credit.
 function creditMessage(t: AlatTransaction): string {
-  const name = payerName(t) || "(name not provided)";
   const lines = [
     `💰 <b>Funds received</b>`,
     `Amount: <b>${fmtNgn(t.amount)}</b>`,
-    `From: ${name}`,
+    `From: ${senderName(t) || "(name not provided)"}`,
     `Status: ${t.status || "?"}`,
+    `Via: ${t.channel || "?"}`,
   ];
-  if (t.orderId) lines.push(`Order ref: ${t.orderId}`);
-  if (t.virtualAccount) lines.push(`Into a/c: ${t.virtualAccount}`);
+  if (t.staticAccountNumber) lines.push(`Into a/c: ${t.staticAccountNumber}`);
   if (t.createdAt) lines.push(`Time: ${t.createdAt}`);
-  lines.push(`Txn id: <code>${t.id}</code>`);
+  lines.push(`Ref: <code>${t.id}</code>`);
   return lines.join("\n");
 }
 
-async function tick(c: Collections, baseline: boolean): Promise<void> {
-  let txns: AlatTransaction[];
+async function processReference(c: Collections, reference: string, baseline: boolean): Promise<void> {
+  // Claim the reference atomically. If already present, we've handled it.
+  const res = await c.alatSeen.updateOne(
+    { _id: reference },
+    { $setOnInsert: { amount: 0, status: "", firstSeenAt: new Date() } },
+    { upsert: true },
+  );
+  if (res.upsertedCount !== 1) return; // already seen
+  if (baseline) return; // first run: record silently, don't notify the backlog
+
+  // Verify via ALAT API — the truth, not the email.
+  let t: AlatTransaction;
   try {
-    txns = await alat.listTransactions({ page: 1, limit: 50 });
+    t = await alat.getTransaction(reference);
   } catch (err) {
-    console.error(`[alat-watch] poll error:`, err instanceof Error ? err.message : err);
+    console.error(`[alat-watch] verify failed for ${reference}:`, err instanceof Error ? err.message : err);
+    // Un-claim so we retry next poll.
+    await c.alatSeen.deleteOne({ _id: reference }).catch(() => {});
     return;
   }
 
-  // oldest first, so notifications arrive in chronological order
-  txns.sort((a, b) => (a.createdAt > b.createdAt ? 1 : -1));
+  // Record what we learned.
+  await c.alatSeen.updateOne(
+    { _id: reference },
+    { $set: { amount: t.amount, status: t.status } },
+  );
 
-  for (const t of txns) {
-    if (!t.id) continue;
+  console.log("=".repeat(64));
+  console.log(`[alat-watch] NEW CREDIT ${fmtNgn(t.amount)} [${t.status}] from ${senderName(t) || "(no name)"}`);
+  console.log(JSON.stringify(t.raw, null, 2));
+  console.log("=".repeat(64));
 
-    // Atomically claim this id. If it was already there, we've handled it.
-    const res = await c.alatSeen.updateOne(
-      { _id: t.id },
-      { $setOnInsert: { amount: t.amount, status: t.status, firstSeenAt: new Date() } },
-      { upsert: true },
-    );
-    const isNew = res.upsertedCount === 1;
-    if (!isNew) continue;
+  await notify(creditMessage(t));
+  await logEvent(c, { kind: "alat_credit", detail: `${t.amount} ${t.currency} ${t.status}`, data: t.raw });
+}
 
-    if (baseline) {
-      // First run: record silently, don't notify the backlog.
-      continue;
-    }
+async function tick(c: Collections, baseline: boolean): Promise<void> {
+  let emails;
+  try {
+    emails = await fetchAlatReferences();
+  } catch (err) {
+    console.error(`[alat-watch] email poll error:`, err instanceof Error ? err.message : err);
+    return;
+  }
 
-    // A genuinely new credit — log the FULL raw JSON and ping Telegram.
-    console.log("=".repeat(64));
-    console.log(`[alat-watch] NEW CREDIT ${fmtNgn(t.amount)} [${t.status}] from ${payerName(t) || "(no name)"}`);
-    console.log(JSON.stringify(t.raw, null, 2));
-    console.log("=".repeat(64));
-
-    await notify(creditMessage(t));
-    await logEvent(c, { kind: "alat_credit", detail: `${t.amount} ${t.currency}`, data: t.raw });
+  // Oldest first so notifications arrive in order.
+  emails.sort((a, b) => a.date.getTime() - b.date.getTime());
+  for (const e of emails) {
+    await processReference(c, e.reference, baseline);
   }
 }
 
 async function main(): Promise<void> {
-  const c = await connect();
-  console.log(`[alat-watch] connected. base=${config.alat.base} interval=${INTERVAL_MS / 1000}s`);
+  if (!emailConfigured()) {
+    console.error("[alat-watch] EMAIL_USER / EMAIL_PASS not set. Add them to .env (IMAP app password). Exiting.");
+    process.exit(1);
+  }
 
-  // First pass: baseline existing transactions silently.
+  const c = await connect();
+  console.log(`[alat-watch] connected. imap=${config.email.host} from~="${config.email.fromFilter}" interval=${INTERVAL_MS / 1000}s`);
+
+  // First pass: baseline existing references silently.
   const existing = await c.alatSeen.countDocuments();
   await tick(c, existing === 0);
   if (existing === 0) {
-    console.log(`[alat-watch] baselined existing credits silently. Watching for new ones...`);
+    console.log(`[alat-watch] baselined existing emails silently. Watching for new payments...`);
   }
 
-  await notify(`💰 <b>ALAT watcher online</b>\nWatching the collection wallet for incoming payments.`);
+  await notify(`💰 <b>ALAT watcher online</b>\nReading payment-notification emails. Will ping on each new credit.`);
 
   setInterval(() => {
     tick(c, false).catch((err) => console.error(`[alat-watch] tick crashed:`, err));

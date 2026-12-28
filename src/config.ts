@@ -44,5 +44,17 @@ export const config = {
     botToken: opt("TELEGRAM_BOT_TOKEN"), // reuse the forex bot's token
     chatId: opt("TELEGRAM_CHAT_ID"),
   },
+  // IMAP inbox that receives ALAT "Payment Notification" emails. Read-only.
+  // Use an app password (Gmail/Outlook), never the real account password.
+  email: {
+    host: opt("EMAIL_IMAP_HOST", "imap.gmail.com"),
+    port: Number(opt("EMAIL_IMAP_PORT", "993")),
+    user: opt("EMAIL_USER"),
+    pass: opt("EMAIL_PASS"),
+    // Only scan mail from this sender (fast; avoids the whole inbox).
+    fromFilter: opt("EMAIL_FROM_FILTER", "alat"),
+    // How many days back to look each poll.
+    sinceDays: Number(opt("EMAIL_SINCE_DAYS", "2")),
+  },
   pollIntervalSeconds: Number(opt("POLL_INTERVAL_SECONDS", "60")),
 } as const;

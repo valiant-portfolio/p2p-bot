@@ -22,6 +22,10 @@ export interface AlatTransaction {
   orderId: string;
   currency: string;
   customer: { firstName: string; lastName: string; email: string; phone: string };
+  narration: string; // e.g. "NIP:...-Transfer from JOHN DOE" — carries sender for static wallet
+  channel: string; // "Static Wallet", "Bank Transfer", etc.
+  isStaticWallet: boolean;
+  staticAccountNumber: string;
   createdAt: string;
   settledAt: string | null;
   virtualAccount: string;
@@ -49,11 +53,26 @@ function parseTxn(d: Record<string, unknown>): AlatTransaction {
       email: String(c.email ?? ""),
       phone: String(c.phone ?? ""),
     },
+    narration: String(d.narration ?? ""),
+    channel: String(d.channel ?? ""),
+    isStaticWallet: Boolean(d.isStaticWallet),
+    staticAccountNumber: String(d.staticAccountNumber ?? ""),
     createdAt: String(d.createdAt ?? ""),
     settledAt: d.settledAt ? String(d.settledAt) : null,
     virtualAccount: String(d.ngnVirtualBankAccountNumber ?? ""),
     raw: d,
   };
+}
+
+// Pull the sender's name out of a static-wallet narration like
+//   "NIP:HIGHSCORE TECH-Transfer from JOHN DOE"
+// Falls back to the raw narration, then the customer name.
+export function senderName(t: AlatTransaction): string {
+  const m = t.narration.match(/transfer\s+from\s+(.+)$/i);
+  if (m && m[1]) return m[1].trim();
+  const cust = `${t.customer.firstName} ${t.customer.lastName}`.trim();
+  if (cust) return cust;
+  return t.narration.trim();
 }
 
 export function isSettled(t: AlatTransaction): boolean {
